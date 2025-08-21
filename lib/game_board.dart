@@ -1,4 +1,5 @@
 
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'node.dart';
 
@@ -10,8 +11,23 @@ class GameBoard extends StatefulWidget {
   State<GameBoard> createState() => _GameBoardState();
 }
 
+
 class _GameBoardState extends State<GameBoard> {
   late List<Node> nodes;
+
+  static const double _eps = 0.01;
+
+  bool _isAdjacent(Node a, Node b) => a.neighbors.contains(b.id);
+
+  bool _approxEq(double a, double b, [double eps = _eps]) => (a - b).abs() <= eps;
+
+  Node? _findNodeByXY(double x, double y) {
+    for (final n in nodes) {
+      if (_approxEq(n.x, x) && _approxEq(n.y, y)) return n;
+    }
+    return null;
+  }
+
 
   // Player pieces: Map<nodeId, playerType>
   // Using an enum for player types is cleaner than strings.
@@ -52,29 +68,123 @@ class _GameBoardState extends State<GameBoard> {
       }
     }
   }
+  Piece? _isValidCaptureMove(Piece piece, int destinationId) {
+    final startNode = nodes.firstWhere((n) => n.id == piece.nodeId);
+    final destNode  = nodes.firstWhere((n) => n.id == destinationId);
+
+    // Destination must be empty
+    if (pieces.any((p) => p.nodeId == destinationId)) return null;
+
+    // Must NOT be adjacent (captures are jumps of length 2)
+    if (_isAdjacent(startNode, destNode)) return null;
+
+    // Candidate middle nodes are common neighbors of start and dest
+    final commonMids = startNode.neighbors.toSet().intersection(destNode.neighbors.toSet());
+
+    if (commonMids.isEmpty) return null;
+
+    // Enforce that the middle is the GEOMETRIC midpoint between start and dest
+    final midX = (startNode.x + destNode.x) / 2.0;
+    final midY = (startNode.y + destNode.y) / 2.0;
+
+    // Find the node that actually sits at the midpoint
+    final midNode = _findNodeByXY(midX, midY);
+    if (midNode == null) return null;
+
+    // And ensure it's one of the graph mid candidates AND has an opponent
+    if (!commonMids.contains(midNode.id)) return null;
+
+    final opponent = pieces.firstWhereOrNull(
+          (p) => p.nodeId == midNode.id && p.player != piece.player,
+    );
+
+    return opponent; // null if none (i.e., not a valid capture)
+  }
+
+
+
 
 
   void _onNodeTapped(int nodeId) {
     setState(() {
       if (selectedNodeId != null) {
-        final selectedPiece =
-        pieces.firstWhere((p) => p.nodeId == selectedNodeId);
-
-        final selectedNode = nodes.firstWhere((n) => n.id == selectedNodeId);
-        final isMoveValid = selectedNode.neighbors.contains(nodeId);
+        final selectedPiece = pieces.firstWhere((p) => p.nodeId == selectedNodeId);
         final isDestinationEmpty = !pieces.any((p) => p.nodeId == nodeId);
 
-        if (isMoveValid && isDestinationEmpty) {
-          selectedPiece.nodeId = nodeId; // ✅ just update nodeId
-          selectedNodeId = null;
-        } else {
-          selectedNodeId = null;
+        // Try capture FIRST (only triggers if it's truly a jump with correct midpoint)
+        final capturedPiece = _isValidCaptureMove(selectedPiece, nodeId);
+        if (isDestinationEmpty && capturedPiece != null) {
+          // Perform capture
+          pieces.remove(capturedPiece);
+          selectedPiece.nodeId = nodeId;
+
+          // Multi-jump continuation
+          if (_hasMoreCaptures(selectedPiece)) {
+            selectedNodeId = selectedPiece.nodeId; // keep selected; must continue jumps
+          } else {
+            selectedNodeId = null; // end turn
+          }
+          return;
         }
+
+        // If no capture is being made here, only allow a normal adjacent move
+        // when there is NO available capture for THIS PLAYER anywhere.
+        final anyCaptureForCurrentPlayer = pieces
+            .where((p) => p.player == selectedPiece.player)
+            .any(_hasMoreCaptures);
+
+        if (!anyCaptureForCurrentPlayer) {
+          final startNode = nodes.firstWhere((n) => n.id == selectedNodeId);
+          final isAdjacentMove = startNode.neighbors.contains(nodeId);
+
+          if (isAdjacentMove && isDestinationEmpty) {
+            selectedPiece.nodeId = nodeId;
+          }
+        }
+
+        selectedNodeId = null;
       } else if (pieces.any((p) => p.nodeId == nodeId)) {
         selectedNodeId = nodeId;
       }
     });
   }
+
+
+
+  bool _hasMoreCaptures(Piece piece) {
+    final startNode = nodes.firstWhere((n) => n.id == piece.nodeId);
+
+    // For each neighbor as a potential middle
+    for (final midId in startNode.neighbors) {
+      final midNode = nodes.firstWhere((n) => n.id == midId);
+
+      // Must be an opponent at the middle
+      final opponent = pieces.firstWhereOrNull(
+            (p) => p.nodeId == midId && p.player != piece.player,
+      );
+      if (opponent == null) continue;
+
+      // Compute the landing spot as the reflection of start across mid:
+      final destX = startNode.x + (midNode.x - startNode.x) * 2.0;
+      final destY = startNode.y + (midNode.y - startNode.y) * 2.0;
+
+      final destNode = _findNodeByXY(destX, destY);
+      if (destNode == null) continue;
+
+      // Must be connected mid -> dest in the graph, and dest must be empty
+      final connected = midNode.neighbors.contains(destNode.id);
+      final empty = !pieces.any((p) => p.nodeId == destNode.id);
+
+      if (connected && empty) return true;
+    }
+
+    return false;
+  }
+
+
+
+
+
 
 
   @override
