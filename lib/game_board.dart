@@ -3,6 +3,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'node.dart';
 
+
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'node.dart';
@@ -30,6 +31,16 @@ class _GameBoardState extends State<GameBoard> {
   bool inCaptureChain = false;
   String? activeCapturingPieceId; // piece forced to continue chain
 
+  // Settings
+  bool forceCapture = true; // ✅ user-toggleable (settings)
+
+  // Captured counts (displayed in banner)
+  int redCaptured = 0;  // how many Blue pieces Red has captured
+  int blueCaptured = 0; // how many Red pieces Blue has captured
+
+  // Undo history (step-by-step, including within a capture chain)
+  final List<GameSnapshot> _history = [];
+
   // --- UI Constants ---
   static const double pieceRadius = 18.0;
   static const double nodeHitboxRadius = 22.0;
@@ -51,6 +62,10 @@ class _GameBoardState extends State<GameBoard> {
     ))
         .toList();
 
+    _setupInitialPieces();
+  }
+
+  void _setupInitialPieces() {
     pieces = [];
 
     // Player 1 (Red) pieces on the first 16 nodes
@@ -65,6 +80,16 @@ class _GameBoardState extends State<GameBoard> {
         pieces.add(Piece(id: 'blue_$i', player: PlayerType.blue, nodeId: nodeId));
       }
     }
+
+    // Reset gameplay state
+    selectedNodeId = null;
+    legalDestinations.clear();
+    currentTurn = PlayerType.red;
+    inCaptureChain = false;
+    activeCapturingPieceId = null;
+    redCaptured = 0;
+    blueCaptured = 0;
+    _history.clear();
   }
 
   // ----- Helpers over board model -----
@@ -200,17 +225,57 @@ class _GameBoardState extends State<GameBoard> {
     }
   }
 
+  // ------- Undo support -------
+  void _saveSnapshot() {
+    _history.add(
+      GameSnapshot(
+        pieces: pieces.map((p) => p.copy()).toList(),
+        currentTurn: currentTurn,
+        inCaptureChain: inCaptureChain,
+        activeCapturingPieceId: activeCapturingPieceId,
+        selectedNodeId: selectedNodeId,
+        legalDestinations: Set<int>.from(legalDestinations),
+        redCaptured: redCaptured,
+        blueCaptured: blueCaptured,
+        forceCapture: forceCapture,
+      ),
+    );
+  }
+
+  void _applySnapshot(GameSnapshot s) {
+    pieces = s.pieces.map((p) => p.copy()).toList();
+    currentTurn = s.currentTurn;
+    inCaptureChain = s.inCaptureChain;
+    activeCapturingPieceId = s.activeCapturingPieceId;
+    selectedNodeId = s.selectedNodeId;
+    legalDestinations = Set<int>.from(s.legalDestinations);
+    redCaptured = s.redCaptured;
+    blueCaptured = s.blueCaptured;
+    forceCapture = s.forceCapture;
+  }
+
+  void _undo() {
+    if (_history.isEmpty) return;
+    setState(() {
+      final snap = _history.removeLast();
+      _applySnapshot(snap);
+    });
+  }
+
+  // ------ Compute legal destinations for current selection ------
   void _recomputeLegalDestinationsFor(Piece piece) {
     if (inCaptureChain) {
       legalDestinations = _captureDestinationsFor(piece).toSet();
       return;
     }
 
-    final mustCapture = _anyCaptureFor(currentTurn);
+    final mustCapture = forceCapture && _anyCaptureFor(currentTurn);
     if (mustCapture) {
       legalDestinations = _captureDestinationsFor(piece).toSet();
     } else {
-      legalDestinations = _adjacentMovesFor(piece).toSet();
+      // Flexible mode: allow either adjacent moves or captures; we show both as hints.
+      final set = <int>{}..addAll(_adjacentMovesFor(piece))..addAll(_captureDestinationsFor(piece));
+      legalDestinations = set;
     }
   }
 
@@ -250,8 +315,16 @@ class _GameBoardState extends State<GameBoard> {
       // Decide if capture or normal move
       final captured = _capturedPieceForMove(selectedPiece, nodeId);
       if (captured != null) {
+        // Save for undo (before we change state)
+        _saveSnapshot();
+
         // Capture
         pieces.remove(captured);
+        if (selectedPiece.player == PlayerType.red) {
+          redCaptured++;
+        } else {
+          blueCaptured++;
+        }
         selectedPiece.nodeId = nodeId;
 
         // Continue chain if possible
@@ -270,12 +343,77 @@ class _GameBoardState extends State<GameBoard> {
           _flipTurnAndMaybeEnd();
         }
       } else {
-        // Normal move (only possible when mustCapture == false)
+        // Normal move (allowed when either forceCapture=false, or no capture exists)
+        final mustCaptureNow = forceCapture && _anyCaptureFor(currentTurn);
+        if (mustCaptureNow) {
+          // should not happen because legalDestinations excludes non-captures
+          return;
+        }
+
+        // Save for undo
+        _saveSnapshot();
+
         selectedPiece.nodeId = nodeId;
         selectedNodeId = null;
         legalDestinations.clear();
         _flipTurnAndMaybeEnd();
       }
+    });
+  }
+
+  void _openSettings() async {
+    await showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.settings),
+                      const SizedBox(width: 8),
+                      const Text('Settings', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                      const Spacer(),
+                      Text(forceCapture ? 'Forced capture' : 'Flexible capture', style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    title: const Text('Force capture (mandatory jumps)'),
+                    subtitle: const Text('If ON, you must capture whenever possible. If OFF, you may move normally.'),
+                    value: forceCapture,
+                    onChanged: (v) {
+                      setModalState(() => forceCapture = v);
+                      setState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    leading: const Icon(Icons.restore),
+                    title: const Text('Reset to defaults'),
+                    onTap: () {
+                      setModalState(() => forceCapture = true);
+                      setState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _restart() {
+    setState(() {
+      _setupInitialPieces();
     });
   }
 
@@ -285,6 +423,23 @@ class _GameBoardState extends State<GameBoard> {
       appBar: AppBar(
         title: Text('Lau Kata Kati • ${currentTurn == PlayerType.red ? 'Red' : 'Blue'}\'s turn'),
         backgroundColor: Colors.brown[800],
+        actions: [
+          IconButton(
+            tooltip: 'Undo',
+            onPressed: _history.isEmpty ? null : _undo,
+            icon: const Icon(Icons.undo),
+          ),
+          IconButton(
+            tooltip: 'Restart',
+            onPressed: _restart,
+            icon: const Icon(Icons.restart_alt),
+          ),
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: _openSettings,
+            icon: const Icon(Icons.settings),
+          ),
+        ],
       ),
       body: Container(
         decoration: const BoxDecoration(
@@ -348,6 +503,38 @@ class _GameBoardState extends State<GameBoard> {
                     ),
                   );
                 }),
+
+                // 5) Top banner with captured counts and mode
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  top: 8,
+                  child: IgnorePointer(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.35),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: DefaultTextStyle(
+                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                        child: Row(
+                          children: [
+                            _Dot(color: Colors.red),
+                            const SizedBox(width: 6),
+                            Text('Red captured: $redCaptured'),
+                            const SizedBox(width: 14),
+                            _Dot(color: Colors.blue),
+                            const SizedBox(width: 6),
+                            Text('Blue captured: $blueCaptured'),
+                            const Spacer(),
+                            Text(forceCapture ? 'Mode: Forced' : 'Mode: Flexible'),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -366,6 +553,32 @@ class Piece {
     required this.id,
     required this.player,
     required this.nodeId,
+  });
+
+  Piece copy() => Piece(id: id, player: player, nodeId: nodeId);
+}
+
+class GameSnapshot {
+  final List<Piece> pieces;
+  final PlayerType currentTurn;
+  final bool inCaptureChain;
+  final String? activeCapturingPieceId;
+  final int? selectedNodeId;
+  final Set<int> legalDestinations;
+  final int redCaptured;
+  final int blueCaptured;
+  final bool forceCapture;
+
+  GameSnapshot({
+    required this.pieces,
+    required this.currentTurn,
+    required this.inCaptureChain,
+    required this.activeCapturingPieceId,
+    required this.selectedNodeId,
+    required this.legalDestinations,
+    required this.redCaptured,
+    required this.blueCaptured,
+    required this.forceCapture,
   });
 }
 
@@ -481,6 +694,19 @@ class _MoveHint extends StatelessWidget {
         color: Colors.white.withOpacity(0.15),
         border: Border.all(color: Colors.white70, width: 1.5),
       ),
+    );
+  }
+}
+
+class _Dot extends StatelessWidget {
+  final Color color;
+  const _Dot({required this.color});
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 10,
+      height: 10,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
     );
   }
 }
