@@ -13,15 +13,15 @@ class MyApp extends StatelessWidget {
   // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
-    final boardData = generateLauKataKatiGrid(spacing: 50); // 2x2 with midpoints + center
 
     return MaterialApp(
       title: 'Flutter Demo',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
       ),
-      home: GameBoard(boardData: boardData),
+      home: OptionsPage(),
     );
   }
 }
+
 
